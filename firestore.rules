@@ -1,0 +1,253 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   concepts/{conceptId} (ID: lowercase slug, admin-seeded) -> title: string (<=200), titleZh: string (optional, <=100),
+//       description: string (<=2000), descriptionZh: string (optional, <=2000), imageUrl: string (<=2048),
+//       imageAlt: string (optional, <=500), imageAltZh: string (optional, <=500), order: int,
+//       voteCount: int (>=0, coupled to conceptVotes)
+//   conceptVotes/{conceptId_uid} -> ownerId: string (== auth.uid, immutable), conceptId: string (<=100, ^[a-z0-9-]+$), createdAt: timestamp (== request.time)
+//   ideas/{autoId} (ID: ^[A-Za-z0-9-]{1,100}$) -> text: string (3..280, trimmed >=3), ownerId: string (== auth.uid, immutable),
+//       authorName: string (== auth token name or 'A wanderer', <=100), createdAt: timestamp (== request.time),
+//       upvoteCount: int (== 0 on create, >=0, coupled to ideaUpvotes)
+//   ideaUpvotes/{ideaId_uid} -> ownerId: string (== auth.uid), ideaId: string (<=100, ^[A-Za-z0-9-]+$), createdAt: timestamp (== request.time)
+//   waitlist/{uid} -> ownerId: string (== uid), createdAt: timestamp (== request.time)
+//   stats/waitlist -> count: int (>=0, coupled to waitlist docs)
+//
+// Access Matrix:
+//   concepts     -> get/list: anyone (public showcase); create/delete: server only (admin seed);
+//                   update: signed-in user -> voteCount only, exactly +/-1, atomically paired with their own conceptVotes doc
+//   conceptVotes -> get/list: owner only; create: signed-in owner, paired with concept voteCount +1;
+//                   delete: owner, paired with -1 (or orphan cleanup when concept was deleted); update: none
+//   ideas        -> get/list: anyone (public feed, no PII beyond display name); create: signed-in owner (upvoteCount == 0);
+//                   update: signed-in user -> upvoteCount only, exactly +/-1, paired with their own ideaUpvotes doc; delete: author
+//   ideaUpvotes  -> get/list: owner only; create: signed-in owner, paired with idea upvoteCount +1;
+//                   delete: owner, paired with -1 (or orphan cleanup when idea was deleted); update: none
+//   waitlist     -> get: owner only; list: none; create: owner (doc ID == uid), paired with stats/waitlist count +1; update/delete: none
+//   stats        -> get: stats/waitlist only (public waitlist count); list/create/delete: none;
+//                   update: signed-in user -> stats/waitlist.count +1 only, paired with creating their own waitlist doc
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() { return request.auth != null; }
+    function isOwner(userId) { return isAuthenticated() && request.auth.uid == userId; }
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+    function onlyChanged(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+    // Per-user tracking doc IDs are "<parentId>_<uid>"; parent IDs never contain "_".
+    function idBelongsToCaller(trackingId) {
+      return trackingId.split('_').size() >= 2
+        && trackingId.split('_')[0].size() > 0
+        && trackingId == trackingId.split('_')[0] + '_' + request.auth.uid;
+    }
+    function isValidAuthorName(name) {
+      return (
+        request.auth.token.get('name', '') is string
+        && request.auth.token.get('name', '').size() >= 1
+        && request.auth.token.get('name', '').size() <= 100
+        && name == request.auth.token.name
+      ) || (
+        !(
+          request.auth.token.get('name', '') is string
+          && request.auth.token.get('name', '').size() >= 1
+          && request.auth.token.get('name', '').size() <= 100
+        )
+        && name == 'A wanderer'
+      );
+    }
+
+    function conceptPath(conceptId) { return /databases/$(database)/documents/concepts/$(conceptId); }
+    function conceptVotePath(conceptId) { return /databases/$(database)/documents/conceptVotes/$(conceptId + '_' + request.auth.uid); }
+    function ideaPath(ideaId) { return /databases/$(database)/documents/ideas/$(ideaId); }
+    function ideaUpvotePath(ideaId) { return /databases/$(database)/documents/ideaUpvotes/$(ideaId + '_' + request.auth.uid); }
+    function waitlistPath() { return /databases/$(database)/documents/waitlist/$(request.auth.uid); }
+    function waitlistStatsPath() { return /databases/$(database)/documents/stats/waitlist; }
+
+    // ───────────── concepts ─────────────
+    function isValidConcept(data) {
+      return data.keys().hasAll(['title', 'description', 'imageUrl', 'order', 'voteCount'])
+        && data.keys().hasOnly(['title', 'titleZh', 'description', 'descriptionZh', 'imageUrl', 'imageAlt', 'imageAltZh', 'order', 'voteCount'])
+        && data.title is string && data.title.size() <= 200
+        && data.get('titleZh', '') is string && data.get('titleZh', '').size() <= 100
+        && data.description is string && data.description.size() <= 2000
+        && data.get('descriptionZh', '') is string && data.get('descriptionZh', '').size() <= 2000
+        && data.imageUrl is string && data.imageUrl.size() <= 2048
+        && data.get('imageAlt', '') is string && data.get('imageAlt', '').size() <= 500
+        && data.get('imageAltZh', '') is string && data.get('imageAltZh', '').size() <= 500
+        && data.order is int
+        && data.voteCount is int && data.voteCount >= 0;
+    }
+    function isValidConceptVoteCountChange(conceptId) {
+      let votePath = conceptVotePath(conceptId);
+      return onlyChanged(['voteCount'])
+        && request.resource.data.voteCount >= 0
+        && (
+          (request.resource.data.voteCount == resource.data.voteCount + 1
+            && !exists(votePath)
+            && existsAfter(votePath)
+            && getAfter(votePath).data.ownerId == request.auth.uid
+            && getAfter(votePath).data.conceptId == conceptId)
+          || (request.resource.data.voteCount == resource.data.voteCount - 1
+            && exists(votePath)
+            && !existsAfter(votePath))
+        );
+    }
+
+    match /concepts/{conceptId} {
+      allow get, list: if true;
+      allow create, delete: if false;
+      allow update: if isAuthenticated()
+        && isValidConcept(request.resource.data)
+        && areImmutableFieldsUnchanged(['title', 'titleZh', 'description', 'descriptionZh', 'imageUrl', 'imageAlt', 'imageAltZh', 'order'])
+        && isValidConceptVoteCountChange(conceptId);
+    }
+
+    // ───────────── conceptVotes ─────────────
+    function isValidConceptVote(data) {
+      return data.keys().hasAll(['ownerId', 'conceptId', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'conceptId', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.conceptId is string && data.conceptId.size() > 0 && data.conceptId.size() <= 100
+        && data.createdAt is timestamp;
+    }
+
+    match /conceptVotes/{voteId} {
+      allow get: if isAuthenticated()
+        && idBelongsToCaller(voteId)
+        && (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidConceptVote(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.conceptId.matches('^[a-z0-9-]+$')
+        && voteId == request.resource.data.conceptId + '_' + request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && exists(conceptPath(request.resource.data.conceptId))
+        && getAfter(conceptPath(request.resource.data.conceptId)).data.voteCount
+             == get(conceptPath(request.resource.data.conceptId)).data.voteCount + 1;
+      allow update: if false;
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && voteId == resource.data.conceptId + '_' + request.auth.uid
+        && (!exists(conceptPath(resource.data.conceptId))
+          || getAfter(conceptPath(resource.data.conceptId)).data.voteCount
+               == get(conceptPath(resource.data.conceptId)).data.voteCount - 1);
+    }
+
+    // ───────────── ideas ─────────────
+    function isValidIdea(data) {
+      return data.keys().hasAll(['text', 'ownerId', 'authorName', 'createdAt', 'upvoteCount'])
+        && data.keys().hasOnly(['text', 'ownerId', 'authorName', 'createdAt', 'upvoteCount'])
+        && data.text is string && data.text.size() >= 3 && data.text.size() <= 280 && data.text.trim().size() >= 3
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.createdAt is timestamp
+        && data.upvoteCount is int && data.upvoteCount >= 0;
+    }
+    function isValidIdeaUpvoteCountChange(ideaId) {
+      let upPath = ideaUpvotePath(ideaId);
+      return onlyChanged(['upvoteCount'])
+        && request.resource.data.upvoteCount >= 0
+        && (
+          (request.resource.data.upvoteCount == resource.data.upvoteCount + 1
+            && !exists(upPath)
+            && existsAfter(upPath)
+            && getAfter(upPath).data.ownerId == request.auth.uid
+            && getAfter(upPath).data.ideaId == ideaId)
+          || (request.resource.data.upvoteCount == resource.data.upvoteCount - 1
+            && exists(upPath)
+            && !existsAfter(upPath))
+        );
+    }
+
+    match /ideas/{ideaId} {
+      allow get, list: if true;
+      allow create: if isAuthenticated()
+        && ideaId.matches('^[A-Za-z0-9-]{1,100}$')
+        && isValidIdea(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidAuthorName(request.resource.data.authorName)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.upvoteCount == 0;
+      allow update: if isAuthenticated()
+        && isValidIdea(request.resource.data)
+        && areImmutableFieldsUnchanged(['text', 'ownerId', 'authorName', 'createdAt'])
+        && isValidIdeaUpvoteCountChange(ideaId);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // ───────────── ideaUpvotes ─────────────
+    function isValidIdeaUpvote(data) {
+      return data.keys().hasAll(['ownerId', 'ideaId', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'ideaId', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.ideaId is string && data.ideaId.size() > 0 && data.ideaId.size() <= 100
+        && data.createdAt is timestamp;
+    }
+
+    match /ideaUpvotes/{upvoteId} {
+      allow get: if isAuthenticated()
+        && idBelongsToCaller(upvoteId)
+        && (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidIdeaUpvote(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.ideaId.matches('^[A-Za-z0-9-]+$')
+        && upvoteId == request.resource.data.ideaId + '_' + request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && exists(ideaPath(request.resource.data.ideaId))
+        && getAfter(ideaPath(request.resource.data.ideaId)).data.upvoteCount
+             == get(ideaPath(request.resource.data.ideaId)).data.upvoteCount + 1;
+      allow update: if false;
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && upvoteId == resource.data.ideaId + '_' + request.auth.uid
+        && (!exists(ideaPath(resource.data.ideaId))
+          || getAfter(ideaPath(resource.data.ideaId)).data.upvoteCount
+               == get(ideaPath(resource.data.ideaId)).data.upvoteCount - 1);
+    }
+
+    // ───────────── waitlist ─────────────
+    function isValidWaitlistEntry(data) {
+      return data.keys().hasAll(['ownerId', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    match /waitlist/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidWaitlistEntry(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && exists(waitlistStatsPath())
+        && getAfter(waitlistStatsPath()).data.count == get(waitlistStatsPath()).data.count + 1;
+      allow update, delete: if false;
+    }
+
+    // ───────────── stats ─────────────
+    function isValidStat(data) {
+      return data.keys().hasAll(['count'])
+        && data.keys().hasOnly(['count'])
+        && data.count is int && data.count >= 0;
+    }
+
+    match /stats/{statId} {
+      allow get: if statId == 'waitlist';
+      allow list, create, delete: if false;
+      allow update: if isAuthenticated()
+        && statId == 'waitlist'
+        && isValidStat(request.resource.data)
+        && onlyChanged(['count'])
+        && request.resource.data.count == resource.data.count + 1
+        && !exists(waitlistPath())
+        && existsAfter(waitlistPath())
+        && getAfter(waitlistPath()).data.ownerId == request.auth.uid;
+    }
+  }
+}

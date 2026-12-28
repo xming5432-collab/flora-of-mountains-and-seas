@@ -1,0 +1,83 @@
+{
+  "entities": {
+    "Concept": {
+      "title": "Concept",
+      "description": "A giant floral art concept card on the voting wall. Seeded from content/concepts.json by an administrator.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "English title", "maxLength": 200 },
+        "titleZh": { "type": "string", "description": "Chinese title (optional)", "maxLength": 100 },
+        "description": { "type": "string", "description": "Short atmospheric description", "maxLength": 2000 },
+        "descriptionZh": { "type": "string", "description": "Short atmospheric description in Chinese (optional)", "maxLength": 2000 },
+        "imageUrl": { "type": "string", "description": "Image path or URL", "maxLength": 2048 },
+        "imageAlt": { "type": "string", "description": "Image alt text (optional)", "maxLength": 500 },
+        "imageAltZh": { "type": "string", "description": "Image alt text in Chinese (optional)", "maxLength": 500 },
+        "order": { "type": "integer", "description": "Display order" },
+        "voteCount": { "type": "integer", "description": "Total votes, coupled to conceptVotes docs", "minimum": 0 }
+      },
+      "required": ["title", "description", "imageUrl", "order", "voteCount"]
+    },
+    "ConceptVote": {
+      "title": "Concept Vote",
+      "description": "One user's vote for one concept. Document ID is `${conceptId}_${uid}`.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Voter uid" },
+        "conceptId": { "type": "string", "description": "Concept document ID", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["ownerId", "conceptId", "createdAt"]
+    },
+    "Idea": {
+      "title": "Idea",
+      "description": "A player wishlist submission: a flower or natural wonder they'd love to grow.",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "description": "Idea text", "minLength": 3, "maxLength": 280 },
+        "ownerId": { "type": "string", "description": "Author uid" },
+        "authorName": { "type": "string", "description": "Author display name from the auth token", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "upvoteCount": { "type": "integer", "description": "Total upvotes, coupled to ideaUpvotes docs", "minimum": 0 }
+      },
+      "required": ["text", "ownerId", "authorName", "createdAt", "upvoteCount"]
+    },
+    "IdeaUpvote": {
+      "title": "Idea Upvote",
+      "description": "One user's upvote on one idea. Document ID is `${ideaId}_${uid}`.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Voter uid" },
+        "ideaId": { "type": "string", "description": "Idea document ID", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["ownerId", "ideaId", "createdAt"]
+    },
+    "WaitlistEntry": {
+      "title": "Waitlist Entry",
+      "description": "Marks that a user joined the waitlist. Document ID is the user's uid.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "User uid" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["ownerId", "createdAt"]
+    },
+    "Stat": {
+      "title": "Public Stat",
+      "description": "Public aggregate counter (stats/waitlist).",
+      "type": "object",
+      "properties": {
+        "count": { "type": "integer", "description": "Number of waitlist entries", "minimum": 0 }
+      },
+      "required": ["count"]
+    }
+  },
+  "firestore": {
+    "/concepts/{conceptId}": { "schema": "Concept", "description": "Voting wall concept cards (public read)" },
+    "/conceptVotes/{voteId}": { "schema": "ConceptVote", "description": "Per-user concept votes (owner read)" },
+    "/ideas/{ideaId}": { "schema": "Idea", "description": "Player wishlist ideas (public read)" },
+    "/ideaUpvotes/{upvoteId}": { "schema": "IdeaUpvote", "description": "Per-user idea upvotes (owner read)" },
+    "/waitlist/{userId}": { "schema": "WaitlistEntry", "description": "Waitlist membership (owner read)" },
+    "/stats/{statId}": { "schema": "Stat", "description": "Public counters; only stats/waitlist is used" }
+  }
+}
