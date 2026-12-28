@@ -69,9 +69,11 @@
         </p>
 
         <div class="waitlist">
-          <button id="waitlistBtn" type="button" class="btn btn--primary btn--lg" data-action="waitlist">
-            <span class="btn__label">I Want to Play · Join Waitlist</span>
+          <button id="waitlistBtn" type="button" class="btn btn--primary btn--lg" data-action="waitlist"
+                  aria-describedby="waitlistStatus" aria-busy="true" disabled>
+            <span class="btn__label">Connecting…</span>
           </button>
+          <p id="waitlistStatus" class="waitlist__status" role="status" aria-atomic="true"></p>
           <p class="waitlist__count">
             <span id="waitlistCount" class="count-num">·</span>
             <span id="waitlistNoun">wanderers are waiting for the first bloom</span>
