@@ -19,6 +19,15 @@ npm install
 npm start          # http://localhost:8080
 ```
 
+### Mobile waitlist tests
+
+Run `npm ci`, then `npx playwright-core install chromium` and `npm test`.
+Set `CHROMIUM_PATH` to use a local Chromium executable instead of downloading one.
+Tests intercept all browser requests and use an in-memory Firebase double. No real login,
+Firestore writes or running server are needed.
+
+### Content updates
+
 To update the 4 floral concept cards (titles, bilingual descriptions, or image paths) without resetting existing votes:
 
 1. Edit `content/concepts.json` (and place any new images in `public/images/`).

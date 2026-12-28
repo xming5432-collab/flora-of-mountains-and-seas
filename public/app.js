@@ -1,12 +1,9 @@
 // 花间山海 · Flora of Mountains & Seas — showcase client
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js';
-import {
-  getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut,
-} from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
-import {
-  getFirestore, collection, doc, query, where, orderBy, limit, onSnapshot,
-  writeBatch, increment, serverTimestamp, getDoc, addDoc, deleteDoc,
-} from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js';
+// Keep the bilingual UI usable even when the Firebase CDN is unreachable.
+const SDK = 'https://www.gstatic.com/firebasejs/13.5.1';
+let GoogleAuthProvider, signInWithPopup, signOut;
+let collection, doc, query, where, orderBy, limit, onSnapshot;
+let writeBatch, increment, serverTimestamp, getDoc, addDoc, deleteDoc;
 
 const IDEA_MIN = 3;
 const IDEA_MAX = 280;
@@ -45,6 +42,12 @@ const I18N = {
     signIn: 'Sign in',
     signOut: 'Sign out',
     waitlistJoin: 'I Want to Play · Join Waitlist',
+    connecting: 'Connecting…',
+    reconnect: 'Reconnect',
+    signingIn: 'Signing in…',
+    joining: 'Joining the waitlist…',
+    waiting: 'Still waiting for confirmation. Check your connection. No need to submit again.',
+    retryWaitlist: 'Try joining again',
     waitlistJoined: "✿ You're on the waitlist",
     waitlistSuffixOne: 'wanderer is waiting for the first bloom',
     waitlistSuffixMany: 'wanderers are waiting for the first bloom',
@@ -72,8 +75,8 @@ const I18N = {
     justNow: 'just now',
     defaultNameDisplay: 'A wanderer',
     signedOut: 'Signed out. The garden will wait for you.',
-    signinClosed: 'Sign-in was closed before finishing.',
-    signinUnauthorized: 'Sign-in is still being set up for this address. Please try again in a minute.',
+    signinClosed: 'Sign-in canceled. You can try again.',
+    signinUnauthorized: 'Google sign-in is unavailable at this address. Please try again later.',
     signinPopupBlocked: 'Please allow pop-ups to sign in with Google.',
     signinError: 'Could not sign in. Please try again.',
     listenerErr: 'The garden is a little misty right now. Please refresh in a moment.',
@@ -81,7 +84,7 @@ const I18N = {
     errPermission: "That didn't take root. Please refresh and try again.",
     errOffline: 'You seem to be offline. Please check your connection.',
     errGeneric: 'Something went wrong. Please try again.',
-    loadError: 'The garden could not load. Please refresh.',
+    loadError: 'Could not connect to the garden. Check your connection and try again.',
     langToggleAria: 'Switch language to Chinese',
     sortAria: 'Sort ideas',
     sectionsAria: 'Sections',
@@ -120,6 +123,12 @@ const I18N = {
     signIn: '登录',
     signOut: '退出',
     waitlistJoin: '我想玩 · 加入预约',
+    connecting: '正在连接…',
+    reconnect: '重新连接',
+    signingIn: '正在登录…',
+    joining: '正在预约…',
+    waiting: '仍在等待预约确认，请检查网络，无需重复提交。',
+    retryWaitlist: '重新预约',
     waitlistJoined: '✿ 已加入预约名单',
     waitlistSuffixOne: '位旅人正在静候初绽',
     waitlistSuffixMany: '位旅人正在静候初绽',
@@ -147,8 +156,8 @@ const I18N = {
     justNow: '刚刚',
     defaultNameDisplay: '一位旅人',
     signedOut: '已退出登录，花园会在这里等你回来。',
-    signinClosed: '登录弹窗在完成前被关闭了。',
-    signinUnauthorized: '当前地址的登录授权仍在同步中，请一分钟后重试。',
+    signinClosed: '已取消登录，可以再次尝试。',
+    signinUnauthorized: '当前网址暂不支持 Google 登录，请稍后再试。',
     signinPopupBlocked: '请允许浏览器弹窗以使用 Google 登录。',
     signinError: '登录失败，请稍后重试。',
     listenerErr: '花园此刻有些雾气缭绕，请稍后刷新页面。',
@@ -156,7 +165,7 @@ const I18N = {
     errPermission: '这粒种子暂时没能生根，请刷新后重试。',
     errOffline: '似乎已离线，请检查网络连接。',
     errGeneric: '出了点小状况，请稍后再试。',
-    loadError: '花园加载失败，请刷新页面。',
+    loadError: '暂时无法连接花园，请检查网络后重新连接。',
     langToggleAria: '切换界面语言为英文',
     sortAria: '心愿排序',
     sectionsAria: '页面导航',
@@ -194,6 +203,9 @@ const state = {
   myConceptVotes: new Set(),
   myIdeaUpvotes: new Set(),
   onWaitlist: false,
+  connection: 'connecting',
+  waitlistMessage: null,
+  waitlistPhase: null,
   waitlistCount: null,
   pending: new Set(),
   seenIdeas: new Set(),
@@ -235,13 +247,15 @@ function listenerError(operationType, path) {
   };
 }
 
-function friendlyError(err) {
+function errorKey(err) {
   const msg = String(err?.message || err);
-  if (/quota|resource-exhausted|RESOURCE_EXHAUSTED/i.test(msg)) return t('errQuota');
-  if (/permission|insufficient/i.test(msg)) return t('errPermission');
-  if (/offline|unavailable/i.test(msg)) return t('errOffline');
-  return t('errGeneric');
+  if (/quota|resource-exhausted|RESOURCE_EXHAUSTED/i.test(msg)) return 'errQuota';
+  if (/permission|insufficient/i.test(msg)) return 'errPermission';
+  if (/offline|unavailable/i.test(msg)) return 'errOffline';
+  return 'errGeneric';
 }
+
+const friendlyError = (err) => t(errorKey(err));
 
 // ───────────── Utilities ─────────────
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -344,21 +358,26 @@ function showSigninHelp() {
   help.hidden = false;
 }
 
-async function ensureSignedIn() {
+async function ensureSignedIn(onError = (key) => toast(t(key))) {
   if (auth.currentUser) return auth.currentUser;
+  $('#signinHelp').hidden = true;
   try {
     const cred = await signInWithPopup(auth, new GoogleAuthProvider());
     return cred.user;
   } catch (err) {
     const code = err?.code || '';
-    if (['auth/popup-blocked', 'auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/unauthorized-domain'].includes(code)) {
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      onError('signinClosed');
+    } else if (code === 'auth/popup-blocked') {
       showSigninHelp();
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') toast(t('signinClosed'));
-      else if (code === 'auth/unauthorized-domain') toast(t('signinUnauthorized'));
-      else toast(t('signinPopupBlocked'));
+      onError('signinPopupBlocked');
+    } else if (code === 'auth/unauthorized-domain') {
+      onError('signinUnauthorized');
+    } else if (code === 'auth/network-request-failed') {
+      onError('errOffline');
     } else {
       console.error(err);
-      toast(t('signinError'));
+      onError('signinError');
     }
     return null;
   }
@@ -366,6 +385,7 @@ async function ensureSignedIn() {
 
 function renderAuth() {
   const area = $('#authArea');
+  if (state.connection !== 'ready') return;
   const u = state.user;
   if (!u) {
     area.innerHTML = `<button type="button" class="btn btn--sm btn--ghost" data-action="signin">${ICON_GOOGLE}<span>${esc(t('signIn'))}</span></button>`;
@@ -398,38 +418,69 @@ function renderWaitlist() {
     : t('waitlistSuffixMany');
 
   const btn = $('#waitlistBtn');
-  const busy = state.pending.has('waitlist');
-  btn.classList.toggle('is-joined', state.onWaitlist);
+  const busy = state.connection === 'connecting' || !!state.waitlistPhase;
+  const joined = !busy && state.onWaitlist;
+  let label = 'waitlistJoin';
+  let message = state.waitlistMessage;
+  if (state.connection === 'connecting') label = 'connecting';
+  else if (state.connection === 'failed') {
+    label = 'reconnect';
+    message = 'loadError';
+  } else if (state.waitlistPhase) label = state.waitlistPhase;
+  else if (joined) label = 'waitlistJoined';
+  else if (message) label = 'retryWaitlist';
+
+  btn.classList.toggle('is-joined', joined);
   btn.classList.toggle('is-busy', busy);
   btn.disabled = busy;
-  $('.btn__label', btn).textContent = state.onWaitlist
-    ? t('waitlistJoined')
-    : t('waitlistJoin');
+  btn.setAttribute('aria-busy', String(busy));
+  $('.btn__label', btn).textContent = t(label);
+  const status = $('#waitlistStatus');
+  const text = message ? t(message) : '';
+  if (status.textContent !== text) status.textContent = text;
 }
 
 async function joinWaitlist() {
-  if (state.pending.has('waitlist')) return;
+  if (state.connection !== 'ready' || state.waitlistPhase) return;
   if (state.onWaitlist) { toast(t('alreadyOnWaitlist')); return; }
-  state.pending.add('waitlist');
+  state.waitlistMessage = null;
+  state.waitlistPhase = auth.currentUser ? 'joining' : 'signingIn';
   renderWaitlist();
+  let slowTimer;
   try {
-    const user = await ensureSignedIn();
+    if (navigator.onLine === false) { state.waitlistMessage = 'errOffline'; return; }
+    const user = await ensureSignedIn((key) => { state.waitlistMessage = key; });
     if (!user) return;
+    state.waitlistPhase = 'joining';
+    renderWaitlist();
+    // A slow commit may still succeed. Never start another write on a timer.
+    slowTimer = setTimeout(() => {
+      state.waitlistMessage = 'waiting';
+      renderWaitlist();
+    }, 10000);
     const entryRef = doc(db, 'waitlist', user.uid);
     let exists = false;
     try { exists = (await getDoc(entryRef)).exists(); } catch (e) { handleFirestoreError(e, OperationType.GET, entryRef.path); }
-    if (exists) { state.onWaitlist = true; toast(t('alreadyOnWaitlistShort')); return; }
+    if (auth.currentUser?.uid !== user.uid) return;
+    if (exists) {
+      state.onWaitlist = true;
+      state.waitlistMessage = 'alreadyOnWaitlistShort';
+      return;
+    }
     const batch = writeBatch(db);
     batch.set(entryRef, { ownerId: user.uid, createdAt: serverTimestamp() });
     batch.update(doc(db, 'stats', 'waitlist'), { count: increment(1) });
     try { await batch.commit(); } catch (e) { handleFirestoreError(e, OperationType.WRITE, entryRef.path); }
+    if (auth.currentUser?.uid !== user.uid) return;
     state.onWaitlist = true;
     petalBurst($('#waitlistBtn'));
-    toast(t('waitlistSuccess'));
+    state.waitlistMessage = 'waitlistSuccess';
   } catch (err) {
-    toast(friendlyError(err));
+    state.waitlistMessage = errorKey(err);
   } finally {
-    state.pending.delete('waitlist');
+    clearTimeout(slowTimer);
+    if (state.waitlistMessage === 'waiting') state.waitlistMessage = null;
+    state.waitlistPhase = null;
     renderWaitlist();
   }
 }
@@ -652,6 +703,7 @@ async function toggleIdeaUpvote(ideaId, btn) {
 
 async function submitIdea(e) {
   e.preventDefault();
+  if (state.connection !== 'ready') return;
   const textarea = $('#ideaText');
   const submit = $('#ideaSubmit');
   const text = textarea.value.trim().replace(/\n{3,}/g, '\n\n');
@@ -717,7 +769,7 @@ function setSort(sort) {
     b.classList.toggle('is-active', active);
     b.setAttribute('aria-selected', String(active));
   });
-  subscribeIdeas();
+  if (state.connection === 'ready') subscribeIdeas();
 }
 
 // ───────────── Listeners ─────────────
@@ -746,6 +798,7 @@ let userUnsubs = [];
 function handleAuthChange(user) {
   userUnsubs.forEach((u) => u());
   userUnsubs = [];
+  if (state.user?.uid !== user?.uid) state.waitlistMessage = null;
   state.user = user;
   state.myConceptVotes = new Set();
   state.myIdeaUpvotes = new Set();
@@ -769,7 +822,12 @@ function handleAuthChange(user) {
   ));
   userUnsubs.push(onSnapshot(
     doc(db, 'waitlist', user.uid),
-    (snap) => { state.onWaitlist = snap.exists(); renderWaitlist(); },
+    (snap) => {
+      if (snap.metadata.hasPendingWrites) return;
+      state.onWaitlist = snap.exists();
+      if (state.onWaitlist && !state.waitlistPhase) state.waitlistMessage = null;
+      renderWaitlist();
+    },
     listenerError(OperationType.GET, `waitlist/${user.uid}`)
   ));
 }
@@ -788,7 +846,10 @@ function bindUI() {
         break;
       case 'signin': await ensureSignedIn(); break;
       case 'signout': await signOut(auth); toast(t('signedOut')); break;
-      case 'waitlist': await joinWaitlist(); break;
+      case 'waitlist':
+        if (state.connection === 'failed') await connect();
+        else await joinWaitlist();
+        break;
       case 'vote': await toggleConceptVote(id, el); break;
       case 'upvote': await toggleIdeaUpvote(id, el); break;
       case 'delete-idea': await deleteIdea(id); break;
@@ -803,7 +864,77 @@ function bindUI() {
   setInterval(() => renderIdeas(), 60_000);
 }
 
-async function main() {
+async function loadConfig(signal) {
+  const response = await fetch('/firebase-applet-config.json', { signal, cache: 'no-store' });
+  if (!response.ok) throw new Error('Configuration unavailable');
+  const config = await response.json();
+  if (!config?.apiKey || !config.projectId || !config.authDomain || !config.appId) {
+    throw new Error('Invalid configuration');
+  }
+  return config;
+}
+
+let reloadRequired = false;
+async function connect() {
+  if (reloadRequired) {
+    // A failed module import stays cached for this document.
+    const url = new URL(location.href);
+    url.searchParams.set('lang', state.lang);
+    if (url.href === location.href) location.reload();
+    else location.replace(url);
+    return;
+  }
+  state.connection = 'connecting';
+  renderWaitlist();
+  const controller = new AbortController();
+  let timer;
+  try {
+    let sdkReady = false;
+    const modules = Promise.all([
+      import(`${SDK}/firebase-app.js`),
+      import(`${SDK}/firebase-auth.js`),
+      import(`${SDK}/firebase-firestore.js`),
+    ]).then((loaded) => {
+      sdkReady = true;
+      return loaded;
+    }).catch((err) => {
+      reloadRequired = true;
+      throw err;
+    });
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        if (!sdkReady) reloadRequired = true;
+        reject(new Error('Connection timed out'));
+      }, 12000);
+    });
+    const [[appSdk, authSdk, store], cfg] = await Promise.race([
+      Promise.all([modules, loadConfig(controller.signal)]), timeout,
+    ]);
+    // Once setup starts, reconnect with a fresh document to avoid duplicate listeners.
+    reloadRequired = true;
+    const app = appSdk.initializeApp(cfg);
+    auth = authSdk.getAuth(app);
+    db = store.getFirestore(app, cfg.firestoreDatabaseId);
+    ({ GoogleAuthProvider, signInWithPopup, signOut } = authSdk);
+    ({ collection, doc, query, where, orderBy, limit, onSnapshot,
+      writeBatch, increment, serverTimestamp, getDoc, addDoc, deleteDoc } = store);
+    listenPublic();
+    authSdk.onAuthStateChanged(auth, handleAuthChange);
+    state.connection = 'ready';
+    renderAuth();
+    $('#ideaSubmit').disabled = false;
+    if (window.self !== window.top) showSigninHelp();
+  } catch (err) {
+    controller.abort();
+    state.connection = 'failed';
+    console.error(err);
+  } finally {
+    clearTimeout(timer);
+    renderWaitlist();
+  }
+}
+
+function main() {
   // Firebase Auth authorizes `localhost`, not `127.0.0.1`.
   const url = new URL(window.location.href);
   if (url.hostname === '127.0.0.1') {
@@ -811,21 +942,10 @@ async function main() {
     window.location.replace(url.toString());
     return;
   }
-  const cfg = await fetch('/firebase-applet-config.json').then((r) => r.json());
-  const app = initializeApp(cfg);
-  auth = getAuth(app);
-  db = getFirestore(app, cfg.firestoreDatabaseId);
-
+  $('#ideaSubmit').disabled = true;
   bindUI();
   applyLanguage();
-  listenPublic();
-  onAuthStateChanged(auth, handleAuthChange);
-
-  // Embedded previews can't open sign-in pop-ups; offer a standalone link.
-  if (window.self !== window.top) showSigninHelp();
+  connect();
 }
 
-main().catch((err) => {
-  console.error(err);
-  toast(t('loadError'));
-});
+main();

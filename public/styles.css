@@ -221,9 +221,12 @@ em { font-style: italic; font-family: var(--serif); font-size: 1.08em; }
 }
 .hero__intro { margin: 18px auto 0; color: var(--ink-soft); font-size: 15.5px; max-width: 540px; }
 
-.waitlist { margin-top: 30px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.waitlist { margin-top: 30px; display: flex; flex-direction: column; align-items: center; }
 .waitlist .btn { width: 100%; max-width: 360px; }
-.waitlist__count { margin: 0; font-size: 14px; color: var(--muted); }
+.waitlist .btn[disabled] { opacity: 1; }
+.waitlist__status { margin: 0; max-width: 36ch; font-size: 14px; line-height: 1.6; color: var(--ink); }
+.waitlist__status:not(:empty) { margin-top: 14px; }
+.waitlist__count { margin: 14px 0 0; font-size: 14px; color: var(--muted); }
 .count-num {
   display: inline-block; min-width: 1ch;
   font-family: var(--serif); font-weight: 600; font-size: 22px; color: var(--ink);
